@@ -104,3 +104,7 @@ print(user["scores"][1])
 ```bash
 go vet ./... && go test -race ./...
 ```
+
+## License
+
+[MIT](LICENSE)
