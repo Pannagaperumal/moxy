@@ -2,7 +2,7 @@
 
 ## 1. Core Purpose & Value Proposition
 
-**Moxy** is a high-performance, embeddable scripting language for Go applications that feels like a natural extension of Go.
+**Moxy** is an embeddable scripting language for Go applications that feels like a natural extension of Go.
 
 ### Why Moxy?
 Go developers often need to embed logic that can change without recompilation (e.g., business rules, plugins, dynamic configurations). Existing solutions like Lua or Starlark force developers to switch mental models (1-based indexing, Python syntax, etc.). Moxy aims to eliminate this friction.
@@ -11,7 +11,7 @@ Go developers often need to embed logic that can change without recompilation (e
 |---------|--------|-----|----------|---------------------|
 | **Syntax** | Go-like | C-like/Unique | Python-like | Full Go |
 | **Indexing**| 0-based | 1-based | 0-based | 0-based |
-| **Safety** | Sandboxed | Sandboxed | Deterministic | Hard to Sandbox |
+| **Safety** | Only the functions you provide | Sandboxed | Deterministic | Hard to Sandbox |
 | **Speed** | VM-based | Very Fast (JIT) | Moderate | Interpreter overhead |
 | **Interop** | Native Go | CGO/GopherLua | Native Go | Native Go |
 

@@ -1,15 +1,14 @@
 package evaluator
 
 import (
-	"fmt"
 	"github.com/pannagaperumal/moxy/ast"
 	"github.com/pannagaperumal/moxy/types"
 )
 
 var (
-	NULL  = &types.Null{}
-	TRUE  = &types.Boolean{Value: true}
-	FALSE = &types.Boolean{Value: false}
+	NULL  = types.NULL
+	TRUE  = types.TRUE
+	FALSE = types.FALSE
 )
 
 func Eval(node ast.Node, env *types.Environment) types.Object {
@@ -60,7 +59,7 @@ func Eval(node ast.Node, env *types.Environment) types.Object {
 		if isError(right) {
 			return right
 		}
-		return evalPrefixExpression(node.Operator, right)
+		return Prefix(node.Operator, right)
 
 	case *ast.InfixExpression:
 		if node.Operator == "=" {
@@ -74,7 +73,7 @@ func Eval(node ast.Node, env *types.Environment) types.Object {
 		if isError(right) {
 			return right
 		}
-		return evalInfixExpression(node.Operator, left, right)
+		return Infix(node.Operator, left, right)
 
 	case *ast.IfExpression:
 		return evalIfExpression(node, env)
@@ -121,7 +120,7 @@ func Eval(node ast.Node, env *types.Environment) types.Object {
 		if isError(index) {
 			return index
 		}
-		return evalIndexExpression(left, index)
+		return Index(left, index)
 	}
 	return nil
 }
@@ -129,17 +128,23 @@ func Eval(node ast.Node, env *types.Environment) types.Object {
 func ApplyFunction(fn types.Object, args []types.Object) types.Object {
 	switch fn := fn.(type) {
 	case *types.Function:
+		if len(args) != len(fn.Parameters) {
+			return newError("wrong number of arguments: want=%d, got=%d", len(fn.Parameters), len(args))
+		}
 		extendedEnv := extendFunctionEnv(fn, args)
 		evaluated := Eval(fn.Body, extendedEnv)
 		return unwrapReturnValue(evaluated)
 
 	case *types.Builtin:
-		return fn.Fn(args...)
+		if result := fn.Fn(args...); result != nil {
+			return result
+		}
+		return NULL
 
 	case *types.Closure:
 		// To call a VM-compiled function from the evaluator, we need to bridge it.
 		// For now, we return an error or implement a quick VM run.
-		return &types.Error{Message: fmt.Sprintf("cannot call VM closure from evaluator. Use State.Run() instead.")}
+		return &types.Error{Message: "this function was compiled by RunVM. Call it from RunVM or State.Call, not from Run"}
 
 	default:
 		return newError("not a function: %s", fn.Type())

@@ -23,16 +23,17 @@ func evalProgram(program *ast.Program, env *types.Environment) types.Object {
 }
 
 func evalBlockStatement(block *ast.BlockStatement, env *types.Environment) types.Object {
-	var result types.Object
+	var result types.Object = NULL
 
 	for _, statement := range block.Statements {
 		result = Eval(statement, env)
-
-		if result != nil {
-			rt := result.Type()
-			if rt == types.RETURN_VALUE_OBJ || rt == types.ERROR_OBJ {
-				return result
-			}
+		if result == nil {
+			result = NULL
+			continue
+		}
+		rt := result.Type()
+		if rt == types.RETURN_VALUE_OBJ || rt == types.ERROR_OBJ {
+			return result
 		}
 	}
 
@@ -40,8 +41,6 @@ func evalBlockStatement(block *ast.BlockStatement, env *types.Environment) types
 }
 
 func evalWhileExpression(we *ast.WhileExpression, env *types.Environment) types.Object {
-	var result types.Object = NULL
-
 	for {
 		condition := Eval(we.Condition, env)
 		if isError(condition) {
@@ -50,7 +49,7 @@ func evalWhileExpression(we *ast.WhileExpression, env *types.Environment) types.
 		if !isTruthy(condition) {
 			break
 		}
-		result = Eval(we.Body, env)
+		result := Eval(we.Body, env)
 		if isError(result) {
 			return result
 		}
@@ -58,7 +57,7 @@ func evalWhileExpression(we *ast.WhileExpression, env *types.Environment) types.
 			return result
 		}
 	}
-	return result
+	return NULL
 }
 
 func evalForStatement(fs *ast.ForStatement, env *types.Environment) types.Object {
@@ -66,12 +65,12 @@ func evalForStatement(fs *ast.ForStatement, env *types.Environment) types.Object
 	var evaluationEnv *types.Environment
 	if fs.Init != nil {
 		evaluationEnv = types.NewEnclosedEnvironment(env)
-		Eval(fs.Init, evaluationEnv)
+		if result := Eval(fs.Init, evaluationEnv); isError(result) {
+			return result
+		}
 	} else {
 		evaluationEnv = env
 	}
-
-	var result types.Object = NULL
 
 	for {
 		if fs.Condition != nil {
@@ -84,7 +83,7 @@ func evalForStatement(fs *ast.ForStatement, env *types.Environment) types.Object
 			}
 		}
 
-		result = Eval(fs.Body, evaluationEnv)
+		result := Eval(fs.Body, evaluationEnv)
 		if isError(result) {
 			return result
 		}
@@ -93,9 +92,11 @@ func evalForStatement(fs *ast.ForStatement, env *types.Environment) types.Object
 		}
 
 		if fs.Post != nil {
-			Eval(fs.Post, evaluationEnv)
+			if result := Eval(fs.Post, evaluationEnv); isError(result) {
+				return result
+			}
 		}
 	}
 
-	return result
+	return NULL
 }

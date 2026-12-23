@@ -1,184 +1,40 @@
+// Package code defines the bytecode shared by the compiler and the VM.
 package code
 
-import (
-	"bytes"
-	"encoding/binary"
-	"fmt"
-)
-
+// Opcode is one instruction. The comment shows its operands, in bytes.
 type Opcode byte
 
 const (
-	OpConstant Opcode = iota
-	OpAdd
-	OpSub
-	OpMul
-	OpDiv
-	OpMod
-	OpEqual
-	OpNotEqual
-	OpGreaterThan
-	OpLessThan
-	OpGreaterOrEqual
-	OpLessOrEqual
-	OpMinus
-	OpBang
-	OpTrue
-	OpFalse
-	OpNull
-	OpJumpNotTruthy
-	OpJump
-	OpSetGlobal
-	OpGetGlobal
-	OpSetLocal
-	OpGetLocal
-	OpGetBuiltin
-	OpGetFree
-	OpArray
-	OpHash
-	OpIndex
-	OpCall
-	OpReturnValue
-	OpReturn
-	OpPop
-	OpClosure
+	Constant     Opcode = iota // 2: index in the constants
+	Null                       //
+	True                       //
+	False                      //
+	Pop                        //
+	Add                        //
+	Sub                        //
+	Mul                        //
+	Div                        //
+	Equal                      //
+	NotEqual                   //
+	Less                       //
+	Greater                    //
+	Minus                      //
+	Bang                       //
+	Jump                       // 2: position
+	JumpIfFalse                // 2: position. Pops the condition
+	GetGlobal                  // 2: index
+	DefineGlobal               // 2: index. Pops the value
+	AssignGlobal               // 2: index. Keeps the value, fails if the variable is not set
+	GetLocal                   // 1: slot
+	DefineLocal                // 1: slot. Pops the value
+	AssignLocal                // 1: slot. Keeps the value, fails if the variable is not set
+	ClearLocal                 // 1: slot
+	GetFree                    // 1: index in the closure
+	AssignFree                 // 1: index in the closure. Keeps the value
+	Array                      // 2: number of elements
+	Hash                       // 2: number of keys and values
+	Index                      //
+	Call                       // 1: number of arguments
+	Closure                    // 2: index of the function in the constants
+	Return                     // Returns the top value
 )
-
-type Definition struct {
-	Name          string
-	OperandWidths []int
-}
-
-var definitions = map[Opcode]*Definition{
-	OpConstant:       {"OpConstant", []int{2}},
-	OpAdd:            {"OpAdd", []int{}},
-	OpSub:            {"OpSub", []int{}},
-	OpMul:            {"OpMul", []int{}},
-	OpDiv:            {"OpDiv", []int{}},
-	OpMod:            {"OpMod", []int{}},
-	OpEqual:          {"OpEqual", []int{}},
-	OpNotEqual:       {"OpNotEqual", []int{}},
-	OpGreaterThan:    {"OpGreaterThan", []int{}},
-	OpLessThan:       {"OpLessThan", []int{}},
-	OpGreaterOrEqual: {"OpGreaterOrEqual", []int{}},
-	OpLessOrEqual:    {"OpLessOrEqual", []int{}},
-	OpMinus:          {"OpMinus", []int{}},
-	OpBang:           {"OpBang", []int{}},
-	OpTrue:           {"OpTrue", []int{}},
-	OpFalse:          {"OpFalse", []int{}},
-	OpNull:           {"OpNull", []int{}},
-	OpJumpNotTruthy:  {"OpJumpNotTruthy", []int{2}},
-	OpJump:           {"OpJump", []int{2}},
-	OpSetGlobal:      {"OpSetGlobal", []int{2}},
-	OpGetGlobal:      {"OpGetGlobal", []int{2}},
-	OpSetLocal:       {"OpSetLocal", []int{1}},
-	OpGetLocal:       {"OpGetLocal", []int{1}},
-	OpGetBuiltin:     {"OpGetBuiltin", []int{1}},
-	OpGetFree:        {"OpGetFree", []int{1}},
-	OpArray:          {"OpArray", []int{2}},
-	OpHash:           {"OpHash", []int{2}},
-	OpIndex:          {"OpIndex", []int{}},
-	OpCall:           {"OpCall", []int{1}},
-	OpReturnValue:    {"OpReturnValue", []int{}},
-	OpReturn:         {"OpReturn", []int{}},
-	OpPop:            {"OpPop", []int{}},
-	OpClosure:        {"OpClosure", []int{2, 1}},
-}
-
-func Lookup(op byte) (*Definition, error) {
-	def, ok := definitions[Opcode(op)]
-	if !ok {
-		return nil, fmt.Errorf("opcode %d undefined", op)
-	}
-	return def, nil
-}
-
-func Make(op Opcode, operands ...int) []byte {
-	def, ok := definitions[op]
-	if !ok {
-		return []byte{}
-	}
-
-	instructionLen := 1
-	for _, w := range def.OperandWidths {
-		instructionLen += w
-	}
-
-	instruction := make([]byte, instructionLen)
-	instruction[0] = byte(op)
-	offset := 1
-
-	for i, o := range operands {
-		width := def.OperandWidths[i]
-		switch width {
-		case 1:
-			instruction[offset] = byte(o)
-		case 2:
-			binary.BigEndian.PutUint16(instruction[offset:], uint16(o))
-		}
-		offset += width
-	}
-
-	return instruction
-}
-
-func ReadOperands(def *Definition, ins Instructions) ([]int, int) {
-	operands := make([]int, len(def.OperandWidths))
-	offset := 0
-
-	for i, width := range def.OperandWidths {
-		switch width {
-		case 1:
-			operands[i] = int(ins[offset])
-		case 2:
-			operands[i] = int(binary.BigEndian.Uint16(ins[offset:]))
-		}
-
-		offset += width
-	}
-
-	return operands, offset
-}
-
-type Instructions []byte
-
-func (ins Instructions) String() string {
-	var out bytes.Buffer
-
-	i := 0
-	for i < len(ins) {
-		def, err := Lookup(ins[i])
-		if err != nil {
-			fmt.Fprintf(&out, "ERROR: %s\n", err)
-			continue
-		}
-
-		operands, read := ReadOperands(def, ins[i+1:])
-
-		fmt.Fprintf(&out, "%04d %s\n", i, ins.fmtInstruction(def, operands))
-
-		i += 1 + read
-	}
-
-	return out.String()
-}
-
-func (ins Instructions) fmtInstruction(def *Definition, operands []int) string {
-	operandCount := len(def.OperandWidths)
-
-	if len(operands) != operandCount {
-		return fmt.Sprintf("ERROR: operand len %d does not match defined %d\n",
-			len(operands), operandCount)
-	}
-
-	switch operandCount {
-	case 0:
-		return def.Name
-	case 1:
-		return fmt.Sprintf("%s %d", def.Name, operands[0])
-	case 2:
-		return fmt.Sprintf("%s %d %d", def.Name, operands[0], operands[1])
-	}
-
-	return fmt.Sprintf("ERROR: unhandled operandCount for %s\n", def.Name)
-}

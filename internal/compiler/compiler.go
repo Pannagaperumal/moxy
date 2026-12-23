@@ -1,252 +1,305 @@
+// Package compiler turns a syntax tree into bytecode for the VM.
 package compiler
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
+	"math"
 
 	"github.com/pannagaperumal/moxy/ast"
 	"github.com/pannagaperumal/moxy/internal/code"
-	"github.com/pannagaperumal/moxy/internal/symbol"
 	"github.com/pannagaperumal/moxy/types"
 )
 
-type Bytecode struct {
-	Instructions code.Instructions
-	Constants    []types.Object
+var errTooLarge = errors.New("function is too large: too many variables, arguments, constants or instructions")
+
+// compiler builds one function.
+type compiler struct {
+	fn      types.CompiledFunction
+	symbols *symbols
+	err     error
 }
 
-type Compiler struct {
-	instructions        code.Instructions
-	constants           []types.Object
-	lastInstruction     EmittedInstruction
-	previousInstruction EmittedInstruction
-	scope               CompilationScope
-	symbolTable         *SymbolTable
-	scopes              []CompilationScope
-	scopeIndex          int
+// Compile returns the program as a function without parameters. globals maps the name of each
+// global variable to its index. Pass the same map again to share globals between programs.
+func Compile(program *ast.Program, globals map[string]int) (*types.CompiledFunction, error) {
+	c := &compiler{symbols: &symbols{globals: globals, fn: &function{}}}
+	return c.finish(program.Statements)
 }
 
-type EmittedInstruction struct {
-	Opcode   code.Opcode
-	Position int
+func (c *compiler) finish(body []ast.Statement) (*types.CompiledFunction, error) {
+	c.block(body, true)
+	c.emit(code.Return)
+	c.fn.NumLocals = c.symbols.fn.numLocals
+	c.fn.Captures = c.symbols.fn.captures
+	return &c.fn, c.err
 }
 
-type CompilationScope struct {
-	instructions        code.Instructions
-	lastInstruction     EmittedInstruction
-	previousInstruction EmittedInstruction
-}
-
-func New() *Compiler {
-	mainScope := CompilationScope{
-		instructions:        code.Instructions{},
-		lastInstruction:     EmittedInstruction{},
-		previousInstruction: EmittedInstruction{},
-	}
-
-	symbolTable := NewSymbolTable()
-
-	for i, v := range types.Builtins {
-		symbolTable.DefineBuiltin(i, v.Name)
-	}
-
-	return &Compiler{
-		instructions: code.Instructions{},
-		constants:    []types.Object{},
-		scopes:       []CompilationScope{mainScope},
-		scopeIndex:   0,
-		symbolTable:  symbolTable,
+func (c *compiler) fail(err error) {
+	if c.err == nil {
+		c.err = err
 	}
 }
 
-func (c *Compiler) Bytecode() *Bytecode {
-	var instructions code.Instructions
-	if len(c.scopes) > 0 {
-		instructions = c.scopes[c.scopeIndex].instructions
+func (c *compiler) emit(op code.Opcode) { c.fn.Instructions = append(c.fn.Instructions, byte(op)) }
+
+func (c *compiler) emit1(op code.Opcode, operand int) {
+	if operand > math.MaxUint8 {
+		c.fail(errTooLarge)
 	}
-	return &Bytecode{
-		Instructions: instructions,
-		Constants:    c.constants,
+	c.fn.Instructions = append(c.fn.Instructions, byte(op), byte(operand))
+}
+
+// emit2 returns the position of the operand, so that a jump can be completed later.
+func (c *compiler) emit2(op code.Opcode, operand int) int {
+	if operand > math.MaxUint16 {
+		c.fail(errTooLarge)
+	}
+	c.emit(op)
+	c.fn.Instructions = binary.BigEndian.AppendUint16(c.fn.Instructions, uint16(operand))
+	return len(c.fn.Instructions) - 2
+}
+
+// jumpHere completes an earlier jump, so that it continues at the next instruction.
+func (c *compiler) jumpHere(operand int) {
+	if len(c.fn.Instructions) > math.MaxUint16 {
+		c.fail(errTooLarge)
+	}
+	binary.BigEndian.PutUint16(c.fn.Instructions[operand:], uint16(len(c.fn.Instructions)))
+}
+
+func (c *compiler) constant(op code.Opcode, value types.Object) {
+	c.fn.Constants = append(c.fn.Constants, value)
+	c.emit2(op, len(c.fn.Constants)-1)
+}
+
+// block compiles statements. With value set, it leaves the value of the last one on the stack.
+func (c *compiler) block(statements []ast.Statement, value bool) {
+	for i, s := range statements {
+		c.statement(s, value && i == len(statements)-1)
+	}
+	if value && len(statements) == 0 {
+		c.emit(code.Null)
 	}
 }
 
-func (c *Compiler) Compile(node ast.Node) error {
+func (c *compiler) statement(node ast.Statement, value bool) {
 	switch node := node.(type) {
-	case *ast.Program:
-		return c.compileProgram(node)
 	case *ast.ExpressionStatement:
-		return c.compileExpressionStatement(node)
-	case *ast.InfixExpression:
-		return c.compileInfixExpression(node)
+		switch e := node.Expression.(type) {
+		case *ast.IfExpression:
+			c.ifElse(e, value)
+			return
+		case *ast.WhileExpression:
+			c.loop(e.Condition, e.Body, nil)
+		default:
+			c.expression(e)
+			if !value {
+				c.emit(code.Pop)
+			}
+			return
+		}
+	case *ast.VarStatement:
+		c.expression(node.Value)
+		if sym := c.symbols.define(node.Name.Value); sym.scope == global {
+			c.emit2(code.DefineGlobal, sym.index)
+		} else {
+			c.emit1(code.DefineLocal, sym.index)
+		}
+	case *ast.ReturnStatement:
+		c.expression(node.ReturnValue)
+		c.emit(code.Return)
+		return
+	case *ast.ForStatement:
+		if node.Init == nil {
+			c.loop(node.Condition, node.Body, node.Post)
+			break
+		}
+		// The loop has its own variables. Clear them, because an outer loop may run this again.
+		outer := c.symbols
+		c.symbols = &symbols{names: map[string]symbol{}, outer: outer, fn: outer.fn}
+		first := outer.fn.numLocals
+		c.declare([]ast.Statement{node.Init})
+		c.declare(node.Body.Statements)
+		for slot := first; slot < outer.fn.numLocals; slot++ {
+			c.emit1(code.ClearLocal, slot)
+		}
+		c.statement(node.Init, false)
+		c.loop(node.Condition, node.Body, node.Post)
+		c.symbols = outer
+	default:
+		c.fail(fmt.Errorf("can't compile %T", node))
+	}
+	if value {
+		c.emit(code.Null)
+	}
+}
+
+// declare reserves the variables of a scope before its code is compiled, so that a closure
+// can use a variable that is defined after it.
+func (c *compiler) declare(statements []ast.Statement) {
+	for _, s := range statements {
+		switch s := s.(type) {
+		case *ast.VarStatement:
+			c.symbols.define(s.Name.Value)
+		case *ast.ForStatement:
+			if s.Init == nil {
+				c.declare(s.Body.Statements)
+			}
+		case *ast.ExpressionStatement:
+			switch e := s.Expression.(type) {
+			case *ast.WhileExpression:
+				c.declare(e.Body.Statements)
+			case *ast.IfExpression:
+				c.declare(e.Consequence.Statements)
+				if e.Alternative != nil {
+					c.declare(e.Alternative.Statements)
+				}
+			}
+		}
+	}
+}
+
+func (c *compiler) loop(condition ast.Expression, body *ast.BlockStatement, post ast.Statement) {
+	start := len(c.fn.Instructions)
+	end := -1
+	if condition != nil {
+		c.expression(condition)
+		end = c.emit2(code.JumpIfFalse, 0)
+	}
+	c.block(body.Statements, false)
+	if post != nil {
+		c.statement(post, false)
+	}
+	c.emit2(code.Jump, start)
+	if end >= 0 {
+		c.jumpHere(end)
+	}
+}
+
+func (c *compiler) ifElse(node *ast.IfExpression, value bool) {
+	c.expression(node.Condition)
+	toElse := c.emit2(code.JumpIfFalse, 0)
+	c.block(node.Consequence.Statements, value)
+	if node.Alternative == nil && !value {
+		c.jumpHere(toElse)
+		return
+	}
+	toEnd := c.emit2(code.Jump, 0)
+	c.jumpHere(toElse)
+	if node.Alternative != nil {
+		c.block(node.Alternative.Statements, value)
+	} else {
+		c.emit(code.Null)
+	}
+	c.jumpHere(toEnd)
+}
+
+var infix = map[string]code.Opcode{
+	"+": code.Add, "-": code.Sub, "*": code.Mul, "/": code.Div,
+	"==": code.Equal, "!=": code.NotEqual, "<": code.Less, ">": code.Greater,
+}
+
+// expression leaves exactly one value on the stack.
+func (c *compiler) expression(node ast.Expression) {
+	switch node := node.(type) {
 	case *ast.IntegerLiteral:
-		integer := &types.Integer{Value: node.Value}
-		c.emit(code.OpConstant, c.addConstant(integer))
+		c.constant(code.Constant, &types.Integer{Value: node.Value})
+	case *ast.FloatLiteral:
+		c.constant(code.Constant, &types.Float{Value: node.Value})
+	case *ast.StringLiteral:
+		c.constant(code.Constant, &types.String{Value: node.Value})
 	case *ast.Boolean:
 		if node.Value {
-			c.emit(code.OpTrue)
+			c.emit(code.True)
 		} else {
-			c.emit(code.OpFalse)
+			c.emit(code.False)
+		}
+	case *ast.Identifier:
+		switch sym := c.symbols.resolve(node.Value); sym.scope {
+		case global:
+			c.emit2(code.GetGlobal, sym.index)
+		case local:
+			c.emit1(code.GetLocal, sym.index)
+		case free:
+			c.emit1(code.GetFree, sym.index)
 		}
 	case *ast.PrefixExpression:
-		return c.compilePrefixExpression(node)
-	case *ast.IfExpression:
-		return c.compileIfExpression(node)
-	case *ast.BlockStatement:
-		return c.compileBlockStatement(node)
-	case *ast.VarStatement:
-		return c.compileVarStatement(node)
-	case *ast.Identifier:
-		symbol, ok := c.symbolTable.Resolve(node.Value)
-		if !ok {
-			return fmt.Errorf("undefined variable %s", node.Value)
+		c.expression(node.Right)
+		if node.Operator == "-" {
+			c.emit(code.Minus)
+		} else {
+			c.emit(code.Bang)
 		}
-		c.loadSymbol(symbol)
-	case *ast.StringLiteral:
-		str := &types.String{Value: node.Value}
-		c.emit(code.OpConstant, c.addConstant(str))
+	case *ast.InfixExpression:
+		if node.Operator == "=" {
+			c.assign(node)
+			return
+		}
+		c.expression(node.Left)
+		c.expression(node.Right)
+		op, ok := infix[node.Operator]
+		if !ok {
+			c.fail(fmt.Errorf("unknown operator %s", node.Operator))
+		}
+		c.emit(op)
+	case *ast.IfExpression:
+		c.ifElse(node, true)
+	case *ast.WhileExpression:
+		c.loop(node.Condition, node.Body, nil)
+		c.emit(code.Null)
 	case *ast.ArrayLiteral:
-		return c.compileArrayLiteral(node)
+		for _, e := range node.Elements {
+			c.expression(e)
+		}
+		c.emit2(code.Array, len(node.Elements))
 	case *ast.HashLiteral:
-		return c.compileHashLiteral(node)
+		for key, value := range node.Pairs {
+			c.expression(key)
+			c.expression(value)
+		}
+		c.emit2(code.Hash, 2*len(node.Pairs))
 	case *ast.IndexExpression:
-		return c.compileIndexExpression(node)
-	case *ast.FunctionLiteral:
-		return c.compileFunctionLiteral(node)
-	case *ast.ReturnStatement:
-		return c.compileReturnStatement(node)
+		c.expression(node.Left)
+		c.expression(node.Index)
+		c.emit(code.Index)
 	case *ast.CallExpression:
-		return c.compileCallExpression(node)
-	case *ast.ForStatement:
-		return c.compileForStatement(node)
+		c.expression(node.Function)
+		for _, a := range node.Arguments {
+			c.expression(a)
+		}
+		c.emit1(code.Call, len(node.Arguments))
+	case *ast.FunctionLiteral:
+		inner := &compiler{symbols: &symbols{names: map[string]symbol{}, outer: c.symbols, fn: &function{}}}
+		for _, p := range node.Parameters {
+			inner.symbols.define(p.Value)
+		}
+		inner.declare(node.Body.Statements)
+		inner.fn.NumParameters = len(node.Parameters)
+		fn, err := inner.finish(node.Body.Statements)
+		if err != nil {
+			c.fail(err)
+		}
+		c.constant(code.Closure, fn)
+	default:
+		c.fail(fmt.Errorf("can't compile %T", node))
 	}
-
-	return nil
 }
 
-func (c *Compiler) compileAssignment(node *ast.InfixExpression) error {
-	ident, ok := node.Left.(*ast.Identifier)
+func (c *compiler) assign(node *ast.InfixExpression) {
+	name, ok := node.Left.(*ast.Identifier)
 	if !ok {
-		return fmt.Errorf("left-hand side of assignment must be an identifier")
+		c.fail(errors.New("left side of assignment must be an identifier"))
+		return
 	}
-
-	err := c.Compile(node.Right)
-	if err != nil {
-		return err
+	c.expression(node.Right)
+	switch sym := c.symbols.resolve(name.Value); sym.scope {
+	case global:
+		c.emit2(code.AssignGlobal, sym.index)
+	case local:
+		c.emit1(code.AssignLocal, sym.index)
+	case free:
+		c.emit1(code.AssignFree, sym.index)
 	}
-
-	sym, ok := c.symbolTable.Resolve(ident.Value)
-	if !ok {
-		return fmt.Errorf("undefined variable %s", ident.Value)
-	}
-
-	if sym.Scope == symbol.GlobalScope {
-		c.emit(code.OpSetGlobal, sym.Index)
-	} else {
-		c.emit(code.OpSetLocal, sym.Index)
-	}
-
-	return nil
-}
-
-func (c *Compiler) emit(op code.Opcode, operands ...int) int {
-	ins := code.Make(op, operands...)
-	pos := c.addInstruction(ins)
-
-	c.setLastInstruction(op, pos)
-
-	return pos
-}
-
-func (c *Compiler) addInstruction(ins []byte) int {
-	posNewInstruction := len(c.scopes[c.scopeIndex].instructions)
-	updatedInstructions := append(c.scopes[c.scopeIndex].instructions, ins...)
-
-	c.scopes[c.scopeIndex].instructions = updatedInstructions
-
-	return posNewInstruction
-}
-
-func (c *Compiler) setLastInstruction(op code.Opcode, pos int) {
-	previous := c.scopes[c.scopeIndex].lastInstruction
-	last := EmittedInstruction{Opcode: op, Position: pos}
-
-	c.scopes[c.scopeIndex].previousInstruction = previous
-	c.scopes[c.scopeIndex].lastInstruction = last
-}
-
-func (c *Compiler) lastInstructionIs(op code.Opcode) bool {
-	if len(c.scopes[c.scopeIndex].instructions) == 0 {
-		return false
-	}
-
-	return c.scopes[c.scopeIndex].lastInstruction.Opcode == op
-}
-
-func (c *Compiler) removeLastPop() {
-	c.scopes[c.scopeIndex].instructions = c.scopes[c.scopeIndex].instructions[:c.scopes[c.scopeIndex].lastInstruction.Position]
-	c.scopes[c.scopeIndex].lastInstruction = c.scopes[c.scopeIndex].previousInstruction
-}
-
-func (c *Compiler) replaceInstruction(pos int, newInstruction []byte) {
-	for i := 0; i < len(newInstruction); i++ {
-		c.scopes[c.scopeIndex].instructions[pos+i] = newInstruction[i]
-	}
-}
-
-func (c *Compiler) changeOperand(opPos int, operand int) {
-	op := code.Opcode(c.scopes[c.scopeIndex].instructions[opPos])
-	newInstruction := code.Make(op, operand)
-
-	c.replaceInstruction(opPos, newInstruction)
-}
-
-func (c *Compiler) addConstant(obj types.Object) int {
-	c.constants = append(c.constants, obj)
-	return len(c.constants) - 1
-}
-
-func (c *Compiler) enterScope() {
-	scope := CompilationScope{
-		instructions:        code.Instructions{},
-		lastInstruction:     EmittedInstruction{},
-		previousInstruction: EmittedInstruction{},
-	}
-
-	c.scopes = append(c.scopes, scope)
-	c.scopeIndex = len(c.scopes) - 1
-
-	// Create new symbol table with outer scope
-	c.symbolTable = NewEnclosedSymbolTable(c.symbolTable)
-}
-
-func (c *Compiler) leaveScope() code.Instructions {
-	instructions := c.scopes[c.scopeIndex].instructions
-	c.scopes = c.scopes[:len(c.scopes)-1]
-	c.scopeIndex--
-
-	// Restore outer symbol table
-	if c.symbolTable.Outer != nil {
-		c.symbolTable = c.symbolTable.Outer
-	}
-
-	return instructions
-}
-
-func (c *Compiler) loadSymbol(s symbol.Symbol) {
-	switch s.Scope {
-	case symbol.GlobalScope:
-		c.emit(code.OpGetGlobal, s.Index)
-	case symbol.LocalScope:
-		c.emit(code.OpGetLocal, s.Index)
-	case symbol.BuiltinScope:
-		c.emit(code.OpGetBuiltin, s.Index)
-	case symbol.FreeScope:
-		c.emit(code.OpGetFree, s.Index)
-	}
-}
-
-func (c *Compiler) replaceLastPopWithReturn() {
-	lastPos := c.scopes[c.scopeIndex].lastInstruction.Position
-	c.replaceInstruction(lastPos, code.Make(code.OpReturnValue))
-
-	c.scopes[c.scopeIndex].lastInstruction.Opcode = code.OpReturnValue
 }

@@ -16,7 +16,7 @@ The simplest way to host Moxy is using the high-level API which provides a `Stat
 Expose Go functions to the Moxy scripts so they can interact with your application.
 
 ```go
-import "moxy"
+import "github.com/pannagaperumal/moxy"
 
 L := moxy.New()
 
@@ -70,11 +70,11 @@ func on_event(event) {
 
 ## 4. Running the Example Host
 
-We provide a reference implementation in `examples/plugin_example/host_lua_style.go`.
+We provide a reference implementation in `examples/plugin_example/host.go`.
 
 ### Build
 ```bash
-go build -o plugin_host ./examples/plugin_example/host_lua_style.go
+go build -o plugin_host ./examples/plugin_example/host.go
 ```
 
 ### Usage
@@ -86,7 +86,7 @@ By default, it searches for `.pb` files in `./examples/plugin_example/plugins`. 
 
 ## 5. Why Use Moxy?
 
-1. **Safety**: Scripts run in a sandboxed environment; they can only call functions you explicitly provide.
+1. **Control**: Scripts can only call functions you explicitly provide. There is no memory limit, so only run plugins you trust.
 2. **Familiarity**: Go developers don't need to learn a new syntax.
 3. **Pure Go**: No CGO dependencies, making cross-compilation and distribution seamless.
 

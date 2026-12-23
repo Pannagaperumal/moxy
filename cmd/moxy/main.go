@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+
+	"github.com/pannagaperumal/moxy"
 	"github.com/pannagaperumal/moxy/internal/lexer"
 	"github.com/pannagaperumal/moxy/internal/parser"
 	"github.com/pannagaperumal/moxy/internal/repl"
@@ -23,7 +25,10 @@ func main() {
 		if *verbose {
 			runVerbose(filename)
 		} else {
-			repl.RunFile(filename, os.Stdout)
+			if _, err := moxy.New().RunFile(filename); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
 		}
 		return
 	}
