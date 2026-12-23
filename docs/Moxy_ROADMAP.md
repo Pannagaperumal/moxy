@@ -29,7 +29,7 @@ Replace AST tree-walk interpreter with Bytecode + Virtual Machine.
 - [x] Indexed local variable system  
 - [x] Tagged value system  
 - [ ] Mark-and-sweep GC  
-- [ ] Benchmark AST vs VM  
+- [x] Benchmark AST vs VM  
 
 Success Criteria:
 - 5x+ faster than AST interpreter

@@ -175,7 +175,7 @@ func (p *Parser) parseNamedFunctionStatement() ast.Statement {
 
 	// We move back to have 'func' as curToken for parseFunctionLiteral to work if needed?
 	// Actually, let's just parse the FunctionLiteral manually or reuse it.
-	
+
 	p.nextToken() // move to '('
 	function := &ast.FunctionLiteral{Token: token.Token{Type: token.FUNCTION, Literal: "func"}}
 	function.Parameters = p.parseFunctionParameters()

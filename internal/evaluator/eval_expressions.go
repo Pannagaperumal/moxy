@@ -5,7 +5,8 @@ import (
 	"github.com/pannagaperumal/moxy/types"
 )
 
-func evalPrefixExpression(operator string, right types.Object) types.Object {
+// Prefix applies an operator to one value. The VM uses it too.
+func Prefix(operator string, right types.Object) types.Object {
 	switch operator {
 	case "!":
 		return evalBangOperatorExpression(right)
@@ -30,6 +31,9 @@ func evalBangOperatorExpression(right types.Object) types.Object {
 }
 
 func evalMinusPrefixOperatorExpression(right types.Object) types.Object {
+	if float, ok := right.(*types.Float); ok {
+		return &types.Float{Value: -float.Value}
+	}
 	if right.Type() != types.INTEGER_OBJ {
 		return newError("unknown operator: -%s", right.Type())
 	}
@@ -38,7 +42,8 @@ func evalMinusPrefixOperatorExpression(right types.Object) types.Object {
 	return &types.Integer{Value: -value}
 }
 
-func evalInfixExpression(operator string, left, right types.Object) types.Object {
+// Infix applies an operator to two values. The VM uses it for everything except simple integers.
+func Infix(operator string, left, right types.Object) types.Object {
 	switch {
 	case left.Type() == types.INTEGER_OBJ && right.Type() == types.INTEGER_OBJ:
 		return evalIntegerInfixExpression(operator, left, right)
@@ -77,6 +82,9 @@ func evalIntegerInfixExpression(operator string, left, right types.Object) types
 	case "*":
 		return &types.Integer{Value: leftVal * rightVal}
 	case "/":
+		if rightVal == 0 {
+			return newError("division by zero")
+		}
 		return &types.Integer{Value: leftVal / rightVal}
 	case "<":
 		return nativeBoolToBooleanObject(leftVal < rightVal)
@@ -176,7 +184,8 @@ func evalHashLiteral(node *ast.HashLiteral, env *types.Environment) types.Object
 	return &types.Hash{Pairs: pairs}
 }
 
-func evalIndexExpression(left, index types.Object) types.Object {
+// Index reads an element. The VM uses it too.
+func Index(left, index types.Object) types.Object {
 	switch {
 	case left.Type() == types.ARRAY_OBJ && index.Type() == types.INTEGER_OBJ:
 		return evalArrayIndexExpression(left, index)

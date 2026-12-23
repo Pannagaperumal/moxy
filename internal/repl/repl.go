@@ -1,91 +1,31 @@
+// Package repl runs Moxy from the command line.
 package repl
 
 import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 
-	"github.com/pannagaperumal/moxy/internal/evaluator"
-	"github.com/pannagaperumal/moxy/internal/lexer"
-	"github.com/pannagaperumal/moxy/internal/parser"
+	"github.com/pannagaperumal/moxy"
 	"github.com/pannagaperumal/moxy/types"
 )
 
 const PROMPT = ">> "
 
+// Start reads one line at a time and prints its value.
 func Start(in io.Reader, out io.Writer) {
 	scanner := bufio.NewScanner(in)
-	env := types.NewEnvironment()
-	evaluator.RegisterBuiltins(env)
-
+	state := moxy.New()
 	for {
-		fmt.Fprintf(out, PROMPT)
-		scanned := scanner.Scan()
-		if !scanned {
+		fmt.Fprint(out, PROMPT)
+		if !scanner.Scan() {
 			return
 		}
-
-		line := scanner.Text()
-		l := lexer.New(line)
-		p := parser.New(l)
-
-		program := p.ParseProgram()
-		if len(p.Errors()) != 0 {
-			printParserErrors(out, p.Errors())
-			continue
-		}
-
-		evaluated := evaluator.Eval(program, env)
-		if evaluated != nil {
-			io.WriteString(out, evaluated.Inspect())
-			io.WriteString(out, "\n")
+		result, err := state.RunVM(scanner.Text())
+		if err != nil {
+			fmt.Fprintln(out, err)
+		} else if result != types.NULL {
+			fmt.Fprintln(out, result.Inspect())
 		}
 	}
-}
-
-func printParserErrors(out io.Writer, errors []string) {
-	io.WriteString(out, "Woops! We ran into some monkey business here!\n")
-	io.WriteString(out, " parser errors:\n")
-	for _, msg := range errors {
-		io.WriteString(out, "\t"+msg+"\n")
-	}
-}
-
-func RunFile(filename string, out io.Writer) {
-	content, err := io.ReadAll(openFile(filename))
-	if err != nil {
-		fmt.Fprintf(out, "Error reading file: %s\n", err)
-		return
-	}
-
-	l := lexer.New(string(content))
-	p := parser.New(l)
-	program := p.ParseProgram()
-	if len(p.Errors()) != 0 {
-		printParserErrors(out, p.Errors())
-		return
-	}
-
-	env := types.NewEnvironment()
-	evaluator.RegisterBuiltins(env)
-
-	// Evaluate the program
-	evaluated := evaluator.Eval(program, env)
-
-	// Check for evaluation errors
-	if evaluated != nil && evaluated.Type() == types.ERROR_OBJ {
-		fmt.Fprintf(out, "Runtime error: %s\n", evaluated.Inspect())
-	}
-
-	// Note: We don't print the result of the last expression for script files
-	// as it's the standard behavior to only show explicit print statements
-}
-
-func openFile(filename string) io.Reader {
-	f, err := os.Open(filename)
-	if err != nil {
-		panic(err)
-	}
-	return f
 }
