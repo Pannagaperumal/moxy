@@ -2,6 +2,10 @@
 
 **A small scripting language for Go programs, with its own bytecode compiler and virtual machine.**
 
+[![Moxy launch video: a shipping rule changes while the Go program keeps running](docs/launch.jpg)](docs/launch.mp4)
+
+*Click the picture to watch the video, about 30 seconds with sound.*
+
 ## About
 
 Some rules change more often than the program around them: discounts, shipping costs, alerts, plugins. Moxy lets a Go program run such rules as scripts, without a rebuild. The syntax looks like Go, and a script can only call the Go functions you give it.
