@@ -2,9 +2,9 @@
 
 **A small scripting language for Go programs, with its own bytecode compiler and virtual machine.**
 
-[![Moxy launch video: a shipping rule changes while the Go program keeps running](docs/launch.jpg)](docs/launch.mp4)
+[![Moxy launch video: a shipping rule changes while the Go program keeps running](docs/launch.gif)](docs/launch.mp4)
 
-*Click the picture to watch the video, about 30 seconds with sound.*
+*Preview without sound. Click it for the full video with sound.*
 
 ## About
 
